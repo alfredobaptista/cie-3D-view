@@ -1,0 +1,9 @@
+User-agent: *
+Allow: /
+Disallow: /entrar
+Disallow: /criar-conta
+Disallow: /publicar
+Disallow: /biblioteca
+
+# Substituir pelo domínio real
+Sitemap: https://SEU-DOMINIO/sitemap.xml
