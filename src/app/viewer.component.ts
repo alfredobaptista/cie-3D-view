@@ -1,4 +1,4 @@
-import { AfterViewInit, Component, ElementRef, NgZone, inject, OnDestroy, ViewChild, ViewChildren, QueryList, signal, computed } from '@angular/core';
+import { AfterViewInit, Component, ElementRef, HostListener, NgZone, inject, OnDestroy, ViewChild, ViewChildren, QueryList, signal, computed } from '@angular/core';
 import * as THREE from 'three';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { AuthService } from './core/auth/auth.service';
@@ -9,6 +9,9 @@ import { CATEGORIES, ModelProject, PartMeta } from './core/data/project.model';
 import { ACCEPT, BONE, boneMaterial, loadAssets, LoadReport } from './core/three/asset-loader';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 
+/** Cor de fundo padrão, igual à do visualizador do Sketchfab. Ajuste este valor se for diferente. */
+const FUNDO_PADRAO = '#1c1c1f';
+
 interface Part { id: number; key: string; group: string; name: string; description: string; mesh: THREE.Mesh; tris: number; marker: THREE.Vector3 | null; }
 
 @Component({
@@ -17,7 +20,7 @@ interface Part { id: number; key: string; group: string; name: string; descripti
   imports: [RouterLink],
   template: `
     <div class="layout">
-      <div class="stage" #host [class.naming]="naming()" (dragover)="$event.preventDefault()" (drop)="onDrop($event)">
+      <div class="stage" #host [class.naming]="naming()" [class.fake-full]="fakeFull()" [style.background]="bg()" (dragover)="$event.preventDefault()" (drop)="onDrop($event)">
         <div class="bar">
           <button class="chip" [class.on]="wire()" (click)="toggleWire()">Malha</button>
           <button class="chip" [class.on]="spin()" (click)="toggleSpin()">Rotação</button>
@@ -25,6 +28,9 @@ interface Part { id: number; key: string; group: string; name: string; descripti
           <button class="chip" [class.on]="pinsOn()" (click)="pinsOn.set(!pinsOn())">Marcadores</button>
           @if (editable()) { <button class="chip" [class.on]="naming()" (click)="naming.set(!naming())">Nomear parte</button> }
           <button class="chip" (click)="frame()">Enquadrar</button>
+          <button class="chip" [class.on]="fullOn()" (click)="toggleFullscreen()">{{ fullOn() ? 'Sair do ecrã inteiro' : 'Ecrã inteiro' }}</button>
+          <label class="chip cor" title="Cor de fundo da visualização"><input type="color" [value]="bg()" (input)="bg.set($any($event.target).value)" aria-label="Cor de fundo da visualização" /> Fundo</label>
+          @if (bg() !== fundoPadrao) { <button class="chip" (click)="bg.set(fundoPadrao)">Fundo padrão</button> }
           @if (canEdit()) { <a class="chip" [routerLink]="['/modelo', pid(), 'editar']">Editar</a> }
           <button class="chip" [class.on]="isolate()" (click)="toggleIsolateMode()">Isolar ao clicar</button>
           @if (selectedId() !== null) { <button class="chip on" (click)="showAll()">Mostrar montagem</button> }
@@ -34,12 +40,13 @@ interface Part { id: number; key: string; group: string; name: string; descripti
             (click)="select(selectedId() === p.id ? null : p.id)">{{ i + 1 }}</button>
         }
         @if (selected(); as s) {
+          @if (!cardHidden()) {
           <div class="vcard" #card>
             <header>
               @if (s.marker) { <span class="num">{{ partNumber(s.id) }}</span> }
               @if (editable()) { <input class="f nm" type="text" placeholder="Nome da parte" [value]="s.name" (input)="renamePart(s.id, $any($event.target).value)" /> }
               @else { <b class="nm">{{ s.name }}</b> }
-              <button class="x" (click)="select(null)" aria-label="Fechar">✕</button>
+              <button class="x" (click)="cardHidden.set(true)" aria-label="Fechar">✕</button>
             </header>
             @if (editable()) { <textarea class="f" rows="3" placeholder="Descrição desta parte" [value]="s.description" (input)="describePart(s.id, $any($event.target).value)"></textarea> }
             @else if (s.description) { <p class="d">{{ s.description }}</p> }
@@ -49,6 +56,7 @@ interface Part { id: number; key: string; group: string; name: string; descripti
             }
             <small>{{ s.tris }} triângulos · {{ share(s) }} do modelo</small>
           </div>
+          }
         }
         @if (naming()) { <div class="tip">Clique na parte do modelo que quer nomear</div> }
         @if (loading()) { <div class="busy">A processar o modelo…<small>Ficheiros grandes podem demorar alguns segundos.</small></div> }
@@ -114,7 +122,7 @@ interface Part { id: number; key: string; group: string; name: string; descripti
     .layout { display: grid; grid-template-columns: 1fr 360px; height: 100%; }
     .stage { 
       position: relative; 
-      background: radial-gradient(circle at 50% 45%, #010fd4, var(--bg) 87%); 
+      background: var(--bg); 
       overflow: hidden; min-width: 0; 
     }
     .bar { max-width: calc(100% - 16px); overflow-x: auto; scrollbar-width: none; position: absolute; bottom: 20px; left: 50%; transform: translateX(-50%); display: flex; gap: 6px; z-index: 2; background: rgba(24,24,29,.92); padding: 6px; border-radius: 999px; border: 1px solid var(--border); backdrop-filter: blur(8px); }
@@ -144,6 +152,10 @@ interface Part { id: number; key: string; group: string; name: string; descripti
     .n { display: inline-grid; place-items: center; width: 20px; height: 20px; margin-right: 8px; border-radius: 50%; background: var(--accent); font-style: normal; font-size: 11px; font-weight: 700; }
     .busy { position: absolute; inset: 0; z-index: 5; display: grid; place-content: center; gap: 6px; text-align: center; background: rgba(16,16,20,.72); font-size: 16px; }
     .stage.naming { cursor: crosshair; }
+    .stage:fullscreen, .stage:-webkit-full-screen { width: 100%; height: 100%; }
+    .stage.fake-full { position: fixed; inset: 0; z-index: 100; width: 100vw; height: 100vh; height: 100dvh; }
+    .cor { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+    .cor input { width: 26px; height: 26px; padding: 0; border: 0; background: none; cursor: pointer; }
     .tip { position: absolute; top: 16px; left: 50%; transform: translateX(-50%); z-index: 4; background: var(--accent); padding: 8px 16px; border-radius: 999px; font-weight: 600; pointer-events: none; }
     @media (pointer: coarse) { .pin { width: 34px; height: 34px; font-size: 14px; } }
     .hint { position: absolute; inset: 0; display: grid; place-content: center; text-align: center; gap: 6px; font-size: 18px; color: var(--text-2); pointer-events: none; }
@@ -158,6 +170,11 @@ export class ViewerComponent implements AfterViewInit, OnDestroy {
   pinsOn = signal(true);
   loading = signal(false);
   naming = signal(false);
+  readonly fundoPadrao = FUNDO_PADRAO;
+  bg = signal<string>(FUNDO_PADRAO);
+  cardHidden = signal(false); // fechar o cartão não altera o isolamento nem a vista
+  fullOn = signal(false);
+  fakeFull = signal(false); // fallback para iPhone, sem API de ecrã inteiro para elementos
   marked = computed(() => this.parts().filter(p => p.marker));
   partNumber = (id: number) => this.marked().findIndex(p => p.id === id) + 1;
   private tmp = new THREE.Vector3();
@@ -367,6 +384,7 @@ export class ViewerComponent implements AfterViewInit, OnDestroy {
   }
 
   select(id: number | null, isolateIt = this.isolate()): void {
+    if (id !== null) this.cardHidden.set(false);
     this.selectedId.set(id);
     const iso = id !== null && isolateIt;
     this.isolated.set(iso ? id : null);
@@ -403,6 +421,28 @@ export class ViewerComponent implements AfterViewInit, OnDestroy {
   /** Realce da peça seleccionada quando o isolamento está desligado. */
   private tint(m: THREE.Mesh, on: boolean): void {
     [m.material].flat().forEach(x => { const e = (x as THREE.MeshStandardMaterial).emissive; if (e) e.setHex(on ? 0x12304f : 0x000000); });
+  }
+
+  /** Ecrã inteiro do visualizador. Usa a API nativa; sem suporte (ex.: iPhone), usa uma sobreposição que ocupa o ecrã. */
+  toggleFullscreen(): void {
+    if (this.fakeFull()) { this.fakeFull.set(false); this.fullOn.set(false); return; }
+    const doc = document as Document & { webkitFullscreenElement?: Element | null; webkitExitFullscreen?: () => void };
+    if (doc.fullscreenElement || doc.webkitFullscreenElement) {
+      (doc.exitFullscreen ?? doc.webkitExitFullscreen)?.call(doc);
+      return;
+    }
+    const el = this.host.nativeElement as HTMLElement & { webkitRequestFullscreen?: () => void };
+    const req = el.requestFullscreen?.bind(el) ?? el.webkitRequestFullscreen?.bind(el);
+    const fallback = () => { this.fakeFull.set(true); this.fullOn.set(true); };
+    if (!req) { fallback(); return; }
+    try { Promise.resolve(req()).catch(fallback); } catch { fallback(); }
+  }
+
+  @HostListener('document:fullscreenchange')
+  @HostListener('document:webkitfullscreenchange')
+  onFullscreenChange(): void {
+    const d = document as Document & { webkitFullscreenElement?: Element | null };
+    this.fullOn.set(!!(document.fullscreenElement || d.webkitFullscreenElement) || this.fakeFull());
   }
 
   toggleWire(): void {
